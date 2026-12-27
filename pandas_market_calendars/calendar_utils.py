@@ -30,6 +30,37 @@ DEFAULT_LABEL_MAP = {
 DateRangeInput = str | pd.Timestamp | int | float
 SessionPair = tuple[str, str]
 
+# From 3.1 on, pandas filters a daily range with numpy. Before that, it steps from each business day to the next in python
+PANDAS_STEPS_BUSINESS_DAYS = tuple(map(int, pd.__version__.split(".")[:2])) < (3, 1)
+
+
+def business_days(start: Any, end: Any, holidays: "CustomBusinessDay", tz: Any = None) -> pd.DatetimeIndex:
+    """
+    Get the open days from start to end, the same as ``pd.date_range`` gives for a CustomBusinessDay.
+
+    Before pandas 3.1 that call takes about 10 microseconds per day, which is most of the time of a long schedule. There,
+    ranges of more than a month are filtered with numpy instead, as later pandas versions do.
+
+    :param start: first possible day, the time is ignored
+    :param end: last possible day, the time is ignored
+    :param holidays: CustomBusinessDay Object from the respective calendar
+    :param tz: time zone of the returned days
+    :return: DatetimeIndex of open days, with ``holidays`` as its freq
+    """
+    is_plain = isinstance(holidays, pd.offsets.CustomBusinessDay) and holidays.n == 1 and not holidays.offset
+    if PANDAS_STEPS_BUSINESS_DAYS and is_plain:
+        first, last = (np.datetime64(pd.Timestamp(day).date(), "D") for day in (start, end))
+        if last - first > np.timedelta64(31, "D"):
+            days = np.arange(first, last + np.timedelta64(1, "D"))
+            days = days[np.is_busday(days, busdaycal=holidays.calendar)]
+            # A single step over the whole range still lets pandas check the arguments and choose the dtype
+            whole = pd.date_range(start, end, freq=max(len(days), 1) * holidays, normalize=True, tz=tz)
+            result = pd.DatetimeIndex(days, dtype=whole.tz_localize(None).dtype).tz_localize(whole.tz)
+            result._data._freq = holidays  # the public setter would step through all of the days to check them
+            return result
+
+    return pd.date_range(start, end, freq=holidays, normalize=True, tz=tz)
+
 
 def mark_session(
     schedule: pd.DataFrame,
@@ -974,7 +1005,7 @@ def date_range_htf(
             # default to pd.date_range. It will give the same answer but is more performant.
             # Note: pd.date_range has issues when using periods with end date that needs
             # rollback (it loses one period), so we only use it for the start+end case.
-            return pd.date_range(start, end, periods, freq=cal)
+            return business_days(start, end, cal)
         else:
             return _cal_day_range(cal, start, end, periods, mult)
 

@@ -607,7 +607,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         :param tz: time zone in either string or pytz.timezone
         :return: DatetimeIndex of valid business days
         """
-        days = pd.date_range(start_date, end_date, freq=self.holidays(), normalize=True, tz=tz)
+        days = u.business_days(start_date, end_date, self.holidays(), tz)
         sessions = self.adhoc_sessions
         if not sessions:
             return days
