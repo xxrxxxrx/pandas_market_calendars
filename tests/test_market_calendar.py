@@ -1235,6 +1235,40 @@ def test_late_opens():
     assert cal.late_opens(schedule).empty
 
 
+def test_days_at_time_with_several_changes():
+    cal = FakeCalendar()
+    changes = (
+        (None, time(9)),
+        ("2020-01-03", time(10)),
+        (pd.Timestamp("2020-01-07"), time(8), 1),
+        ("2020-01-09", time(9, 30, 15)),
+    )
+    cal.change_time("market_open", changes)
+    expected = pd.Series(
+        {
+            "2020-01-10": "2020-01-10 09:30:15",
+            "2020-01-02": "2020-01-02 09:00:00",  # before the first change
+            "2020-01-03": "2020-01-03 10:00:00",  # on the day of a change
+            "2020-01-06": "2020-01-06 10:00:00",  # before the next one
+            "2020-01-07": "2020-01-08 08:00:00",  # with a day offset
+            "2020-01-08": "2020-01-09 08:00:00",
+            "2020-01-09": "2020-01-09 09:30:15",
+        }
+    )
+
+    # the days do not need to be sorted
+    result = cal.days_at_time(pd.DatetimeIndex(expected.index), "market_open")
+
+    assert result.index.strftime("%Y-%m-%d").to_list() == expected.index.to_list()
+    assert result.dt.tz_convert(cal.tz).dt.strftime("%Y-%m-%d %H:%M:%S").to_list() == expected.to_list()
+
+    # a single day and no days at all
+    assert cal.days_at_time(["2020-01-07"], "market_open").iloc[0] == result.loc["2020-01-07"]
+    no_days = cal.days_at_time(pd.DatetimeIndex([]), "market_open")
+    assert no_days.empty
+    assert no_days.dt.tz is not None
+
+
 def test_open_at_time_without_trading_days():
     cal = FakeCalendar()
     typed = cal.schedule("2014-07-02", "2014-07-02", tz="America/New_York").iloc[:0]

@@ -657,10 +657,14 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         days = pd.DatetimeIndex(days).tz_localize(None).to_series()
 
         if isinstance(market_time, str):  # if string, assume its a reference to saved market times
-            timedeltas = self._regular_market_timedeltas[market_time]
-            datetimes = days + timedeltas[0][1]
-            for cut_off, timedelta in timedeltas[1:]:
-                datetimes = datetimes.where(days < pd.Timestamp(cut_off), days + timedelta)
+            (_, timedelta), *changes = self._regular_market_timedeltas[market_time]
+            if changes:
+                # The last cut-off on or before a day decides its time. Cut-offs are in ascending order, so one search
+                # finds it for all days, where a pass for each cut-off adds up: XSGO has 140 of them
+                cut_offs, changed_to = zip(*changes, strict=True)
+                last_change = pd.DatetimeIndex(cut_offs).searchsorted(days.array, side="right")
+                timedelta = pd.TimedeltaIndex([timedelta, *changed_to])[last_change]
+            datetimes = days + timedelta
 
         else:  # otherwise, assume it is a datetime.time object
             datetimes = days + self._tdelta(market_time, day_offset)
