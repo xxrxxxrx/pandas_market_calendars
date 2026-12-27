@@ -228,6 +228,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         self._regular_market_timedeltas = regular_tds
         self._market_times = sorted(regular.keys(), key=lambda x: regular_tds[x][-1][1])
         self._oc_market_times = list(filter(oc_map.__contains__, self._market_times))
+        self._special_dates_cache = {}  # special times can be relative to the regular times
 
     def _set_time(self, market_time: str, times: Any, opens: Any) -> None:
         if isinstance(times, (tuple, list)):  # passed a tuple
@@ -707,6 +708,19 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
 
         return pd.Series([], dtype="datetime64[ns, UTC]", index=pd.DatetimeIndex([]))
 
+    @classmethod
+    def _has_fixed_special_times(cls, market_time: str) -> bool:
+        """
+        Whether the special times of a market time are defined in this package, so that they only depend on the date.
+        Those of other calendars can change between calls, or be limited to some dates.
+
+        :param market_time: market_time reference
+        :return: True if every definition of its special times is from this package
+        """
+        definitions = [getattr(cls, f"special_{market_time}{suffix}", None) for suffix in ("", "_adhoc")]
+        getters = [getattr(definition, "fget", None) for definition in definitions if definition is not None]
+        return all(getattr(getter, "__module__", "").startswith(f"{__package__}.") for getter in getters)
+
     def special_dates(
         self, market_time: str, start_date: Any, end_date: Any, filter_holidays: bool = True
     ) -> pd.Series:
@@ -722,24 +736,33 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         """
         start_date, end_date = self.clean_dates(start_date, end_date)
 
+        # pandas evaluates holiday rules for whole years, from the year before the range to the year after it, so whole
+        # years cost the same as a single day. Cache those, and take every range within the same years from them.
+        first, last = start_date, end_date
+        in_bounds = pd.Timestamp.min.year < first.year and last.year < pd.Timestamp.max.year
+        if in_bounds and self._has_fixed_special_times(market_time):
+            first, last = first.replace(month=1, day=1), last.replace(month=12, day=31)
+
         # Check instance-level cache for special dates
         if not hasattr(self, "_special_dates_cache"):
             self._special_dates_cache = {}
 
-        cache_key = (market_time, start_date, end_date, filter_holidays)
-        if cache_key in self._special_dates_cache:
-            return self._special_dates_cache[cache_key]
+        cache_key = (market_time, first, last, filter_holidays)
+        special = self._special_dates_cache.get(cache_key)
+        if special is None:
+            calendars = self.get_special_times(market_time)
+            ad_hoc = self.get_special_times_adhoc(market_time)
+            special = self._special_dates(calendars, ad_hoc, first, last)
 
-        calendars = self.get_special_times(market_time)
-        ad_hoc = self.get_special_times_adhoc(market_time)
-        special = self._special_dates(calendars, ad_hoc, start_date, end_date)
+            if filter_holidays:
+                valid = self.valid_days(first, last, tz=None)
+                special = special[special.index.isin(valid)]  # some sources of special times don't exclude holidays
 
-        if filter_holidays:
-            valid = self.valid_days(start_date, end_date, tz=None)
-            special = special[special.index.isin(valid)]  # some sources of special times don't exclude holidays
+            self._special_dates_cache[cache_key] = special
 
-        self._special_dates_cache[cache_key] = special
-        return special
+        return special[
+            (special.index >= start_date) & (special.index <= end_date.replace(hour=23, minute=59, second=59))
+        ]
 
     @staticmethod
     def _empty_schedule(market_times: Any, tz: Any) -> pd.DataFrame:
