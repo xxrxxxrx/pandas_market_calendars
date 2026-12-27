@@ -34,12 +34,19 @@ jobs:
           pip install pytest coveralls
           pip install .
 
+      # Coverage doubles the test time before Python 3.14, so only one version records it.
       - name: run tests
+        if: matrix.python-version == '3.14'
         run: |
           coverage run --source=pandas_market_calendars -m pytest tests -r w
           coverage lcov -o coverage.lcov
 
+      - name: run tests without coverage
+        if: matrix.python-version != '3.14'
+        run: python -m pytest tests -r w
+
       - name: coveralls parallel
+        if: matrix.python-version == '3.14'
         uses: coverallsapp/github-action@v2
         with:
           github-token: ${{ secrets.github_token }}
