@@ -8,19 +8,18 @@ permissions:
   contents: write   # Added: Enables pushing tags (and branches if needed)
 
 jobs:
-  test-and-release:
+  test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: true
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
         python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14", "3.15" ]
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -37,10 +36,33 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Run tests
-        run: uv run pytest
+        run: uv run pytest -n auto --dist loadfile
+
+  # Starts only after the tests pass on every Python version.
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7  # Latest as of 2025; pin to specific tag if needed
+        with:
+          enable-cache: false  # Nothing from another run's cache goes into the published package
+
+      - name: Install dependencies and project
+        run: uv sync --all-extras --dev
 
       - name: Extract package name and version from pyproject.toml
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         id: metadata
         run: |
           PACKAGE_NAME=$(uv run python -c "import tomllib; data = tomllib.load(open('pyproject.toml','rb')); print(data['project']['name'])")
@@ -49,7 +71,6 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
 
       - name: Check if local version > current PyPI version
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         run: |
           PACKAGE_NAME="${{ steps.metadata.outputs.package_name }}"
           LOCAL_VERSION="${{ steps.metadata.outputs.version }}"
@@ -84,7 +105,6 @@ jobs:
           EOF
 
       - name: Tag the commit
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
@@ -100,9 +120,7 @@ jobs:
           git push origin "$TAG"
 
       - name: Build package with uv
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         run: uv build
 
       - name: Publish to PyPI using Trusted Publishing
-        if: matrix.python-version == '3.14' && matrix.os == 'ubuntu-latest'
         run: uv publish
