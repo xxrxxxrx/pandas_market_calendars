@@ -17,11 +17,12 @@ import contextlib
 import warnings
 from abc import ABCMeta, abstractmethod
 from datetime import time
+from functools import lru_cache, partial
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from pandas.tseries.holiday import AbstractHolidayCalendar
+from pandas.tseries.holiday import AbstractHolidayCalendar, Holiday
 from pandas.tseries.offsets import CustomBusinessDay
 
 from . import calendar_utils as u
@@ -83,6 +84,81 @@ class HolidayCalendar(AbstractHolidayCalendar):
                 return days[(days >= start) & (days <= end)]
 
         return super().holidays(start=start, end=end, return_name=return_name)
+
+
+def _content_key(value: Any) -> Any:
+    """
+    Reduce a holiday rule, or an attribute of one, to a key that is equal when the content is equal.
+
+    Some calendars build new rule objects on every access, so object identity cannot tell that two rules are the same.
+
+    :param value: holiday rule or attribute value
+    :return: key, hashable as long as every nested value is
+    :raises TypeError: for a rule class or function from outside of RULE_PACKAGES, which can depend on anything
+    """
+    if isinstance(value, Holiday):
+        return _content_key(type(value)), _content_key(vars(value))
+    if isinstance(value, partial):
+        return tuple(map(_content_key, (value.func, value.args, value.keywords)))
+    if isinstance(value, dict):
+        return tuple((name, _content_key(item)) for name, item in value.items())
+    if isinstance(value, (list, tuple, pd.Index)):
+        return tuple(map(_content_key, value))
+    if callable(value) and str(value.__module__).partition(".")[0] not in holiday_rules.RULE_PACKAGES:
+        raise TypeError(f"{value!r} can depend on more than its arguments")
+    return value
+
+
+class _HolidaysByContent:
+    """
+    The holidays of a calendar as a cache key, equal to those of another instance when their content is equal.
+
+    :param adhoc_holidays: list of ad-hoc holidays
+    :param regular_holidays: calendar with the holiday rules, or None
+    :raises TypeError: when the rules cannot be compared, see _content_key
+    """
+
+    def __init__(self, adhoc_holidays: list[Any], regular_holidays: HolidayCalendar | None) -> None:
+        self.adhoc_holidays = list(adhoc_holidays)
+        self.regular_holidays = regular_holidays
+        # Timestamps are equal when they are the same instant, but the holiday is the local date, so add the time zone
+        self._key: tuple[Any, ...] = tuple((day, getattr(day, "tzinfo", None)) for day in self.adhoc_holidays)
+        if regular_holidays is not None:
+            bounds = (regular_holidays.start_date, regular_holidays.end_date)
+            self._key += (*bounds, _content_key(regular_holidays.rules))
+        self._hash = hash(self._key)
+
+    def __hash__(self) -> int:
+        return self._hash
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _HolidaysByContent) and self._key == other._key
+
+
+def _build_business_day(
+    adhoc_holidays: list[Any], regular_holidays: HolidayCalendar | None, weekmask: str
+) -> CustomBusinessDay:
+    """
+    Build the CustomBusinessDay for the holidays and weekmask of a calendar.
+
+    :param adhoc_holidays: list of ad-hoc holidays
+    :param regular_holidays: calendar with the holiday rules, or None
+    :param weekmask: weekmask of the trading days
+    :return: CustomBusinessDay object of holidays
+    """
+    if not isinstance(regular_holidays, HolidayCalendar):
+        return CustomBusinessDay(holidays=adhoc_holidays, calendar=regular_holidays, weekmask=weekmask)
+
+    # pandas converts and sorts the holidays one by one, unless it gets them as a numpy busdaycalendar
+    regular = regular_holidays.holidays().to_numpy(holiday_rules.DAY)
+    holidays = np.sort(np.concatenate([holiday_rules.to_days(adhoc_holidays), regular]))
+    busdays = np.busdaycalendar(weekmask=weekmask, holidays=holidays)
+    return CustomBusinessDay(holidays=tuple(holidays), calendar=busdays, weekmask=weekmask)
+
+
+@lru_cache(maxsize=128)
+def _shared_business_day(holidays: _HolidaysByContent, weekmask: str) -> CustomBusinessDay:
+    return _build_business_day(holidays.adhoc_holidays, holidays.regular_holidays, weekmask)
 
 
 class DEFAULT:
@@ -605,20 +681,21 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
 
     def _business_day(self, weekmask: str) -> CustomBusinessDay:
         """
-        Build the CustomBusinessDay with the holidays of this calendar.
+        Build the CustomBusinessDay with the holidays of this calendar, or return the one already built from the same.
+
+        Each get_calendar() call returns a new instance. The CustomBusinessDay only depends on the holidays and the
+        weekmask, and it is immutable, so instances share it. The cache compares the content of the holidays: a changed
+        rule or ad-hoc holiday gives a new entry, never an outdated one. ``_shared_business_day.cache_clear()`` empties
+        it.
 
         :param weekmask: weekmask of the trading days
         :return: CustomBusinessDay object of holidays
         """
         calendar = HolidayCalendar.from_calendar(self.regular_holidays)
-        if not isinstance(calendar, HolidayCalendar):
-            return CustomBusinessDay(holidays=self.adhoc_holidays, calendar=calendar, weekmask=weekmask)
-
-        # pandas converts and sorts the holidays one by one, unless it gets them as a numpy busdaycalendar
-        regular = calendar.holidays().to_numpy(holiday_rules.DAY)
-        holidays = np.sort(np.concatenate([holiday_rules.to_days(self.adhoc_holidays), regular]))
-        busdays = np.busdaycalendar(weekmask=weekmask, holidays=holidays)
-        return CustomBusinessDay(holidays=tuple(holidays), calendar=busdays, weekmask=weekmask)
+        if calendar is None or type(calendar) is HolidayCalendar:
+            with contextlib.suppress(TypeError):  # the rules cannot be compared
+                return _shared_business_day(_HolidaysByContent(self.adhoc_holidays, calendar), weekmask)
+        return _build_business_day(self.adhoc_holidays, calendar, weekmask)
 
     def holidays(self) -> pd.tseries.offsets.CustomBusinessDay:
         """

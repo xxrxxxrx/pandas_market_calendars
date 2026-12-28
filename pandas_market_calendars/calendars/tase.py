@@ -530,10 +530,7 @@ class TASEExchangeCalendar(MarketCalendar):
         if hasattr(self, "_holidays_pre_2026"):
             return self._holidays_pre_2026
 
-        self._holidays_pre_2026 = CustomBusinessDay(
-            holidays=self.adhoc_holidays,
-            weekmask=self.weekmask_pre_2026,
-        )
+        self._holidays_pre_2026 = self._business_day(self.weekmask_pre_2026)
         return self._holidays_pre_2026
 
     @property
