@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from datetime import time
+from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pandas import Timestamp, bdate_range
+from pandas import DatetimeIndex, Timedelta, Timestamp, date_range
 from pandas.tseries.holiday import (
     AbstractHolidayCalendar,
     Day,
@@ -144,6 +145,21 @@ ConscienciaNegra2021 = Timestamp("2021-11-20", tz="UTC")
 CopaDoMundo2014 = Timestamp("2014-06-12", tz="UTC")
 
 
+@lru_cache(maxsize=1)
+def _new_york_standard_time_days() -> DatetimeIndex:
+    """
+    List the weekdays since November 4, 2019 on which New York is on standard time.
+
+    These days never change, so they are calculated once per process and there is nothing to invalidate.
+
+    :return: TZ-naive weekdays through 2100
+    """
+    days = date_range("2019-11-04", "2100-12-31")
+    days = days[days.day_of_week < 5]
+    utc_offset = days - days.tz_localize("America/New_York").tz_convert(None)
+    return days[utc_offset == Timedelta(hours=-5)]
+
+
 class BMFExchangeCalendar(MarketCalendar):
     """
     Exchange calendar for BM&F BOVESPA
@@ -225,5 +241,4 @@ class BMFExchangeCalendar(MarketCalendar):
     @property
     def special_closes_adhoc(self) -> list[Any]:
         # Brazil has no daylight saving time since 2019, so B3 closes an hour later when New York is on standard time.
-        days = bdate_range("2019-11-04", "2100-12-31", tz="America/New_York")
-        return [(time(18), [day.tz_localize(None) for day in days if not day.dst()])]
+        return [(time(18), _new_york_standard_time_days())]

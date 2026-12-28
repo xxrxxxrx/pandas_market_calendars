@@ -97,3 +97,13 @@ def test_close_follows_new_york_daylight_saving_time():
 
     # a later close is not an early close
     assert BMFExchangeCalendar().early_closes(schedule).empty
+
+
+def test_late_closes_are_the_weekdays_of_new_york_standard_time():
+    ((close, days),) = BMFExchangeCalendar().special_closes_adhoc
+
+    weekdays = pd.bdate_range("2019-11-04", "2037-12-31", tz="America/New_York")
+    expected = [day.strftime("%Y-%m-%d") for day in weekdays if not day.dst()]
+    assert days[days <= "2037-12-31"].strftime("%Y-%m-%d").to_list() == expected
+    assert days[-1] == pd.Timestamp("2100-12-31")
+    assert close == datetime.time(18)
