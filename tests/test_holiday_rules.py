@@ -175,3 +175,21 @@ def test_adhoc_holidays_of_every_type():
     )
 
     assert closed.astype(str).to_list() == ["2024-01-10", "2024-01-11", "2024-01-12", "2024-01-16", "2024-01-17"]
+
+
+@pytest.mark.parametrize("name", ["NYSE", "CME_Equity", "CMEGlobex_FX", "HKEX", "ICE", "SIFMAUS"])
+def test_special_times_match_pandas(name, monkeypatch):
+    ranges = [("1990-01-01", "2035-12-31"), ("2024-01-01", "2024-12-31"), ("2024-07-03", "2024-07-03")]
+    calendar = get_calendar(name)
+    actual = {
+        (time, *dates): calendar.special_dates(time, *dates)
+        for time in ("market_open", "market_close")
+        for dates in ranges
+    }
+
+    # with the rules evaluated by pandas
+    monkeypatch.setattr(HolidayCalendar, "from_calendar", lambda calendar: calendar)
+    calendar = get_calendar(name)
+
+    for (time, *dates), special in actual.items():
+        assert_series_equal(special, calendar.special_dates(time, *dates), check_freq=False)
