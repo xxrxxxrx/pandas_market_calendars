@@ -1353,6 +1353,25 @@ def test_open_at_time_breaks():
         cal.open_at_time(schedule, pd.Timestamp("2014-07-11 14:00:00+00:00"), only_rth=True)
 
 
+def test_open_at_time_with_missing_times_and_other_column_order():
+    cal = FakeBreakCalendar()
+    schedule = cal.schedule("2016-12-20", "2016-12-30")[["market_close", "break_end", "market_open", "break_start"]]
+    schedule.loc["2016-12-28", ["break_start", "break_end"]] = pd.NaT
+
+    # the columns do not need to be sorted
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-27 09:50", tz="America/New_York")) is True
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-27 10:30", tz="America/New_York")) is False
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-27 11:00", tz="America/New_York")) is True
+
+    # a day without a break is open during the usual break, and closed after its close
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-28 10:30", tz="America/New_York")) is True
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-28 12:00", tz="America/New_York")) is False
+    assert (
+        cal.open_at_time(schedule, pd.Timestamp("2016-12-28 12:00", tz="America/New_York"), include_close=True) is True
+    )
+    assert cal.open_at_time(schedule, pd.Timestamp("2016-12-28 20:00", tz="America/New_York")) is False
+
+
 def test_open_at_time_interruptions():
     cal = FakeBreakCalendar()
     sched = cal.schedule("2010-01-08", "2010-01-14", interruptions=True)

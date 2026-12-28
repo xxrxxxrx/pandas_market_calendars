@@ -19,6 +19,7 @@ from abc import ABCMeta, abstractmethod
 from datetime import time
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 from pandas.tseries.holiday import AbstractHolidayCalendar
 from pandas.tseries.offsets import CustomBusinessDay
@@ -1026,9 +1027,10 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         with contextlib.suppress(TypeError):
             timestamp = timestamp.tz_localize("UTC")
 
-        cols = schedule.columns
-        interrs = cols.str.startswith("interruption_")
-        if not (cols.isin(self._oc_market_times) | interrs).all():
+        names = list(schedule.columns)
+        market_times = [mt for mt in self._oc_market_times if mt in names]
+        interruptions = [name for name in names if name.startswith("interruption_")]
+        if len(market_times) + len(interruptions) != len(names):
             raise ValueError(
                 "You seem to be using a schedule that isn't based on the market_times, "
                 "or includes market_times that are not represented in the open_close_map."
@@ -1037,37 +1039,32 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         if only_rth:
             lowest, highest = "market_open", "market_close"
         else:
-            cols = cols[~interrs]
-            ix = cols.map(self._oc_market_times.index)
-            lowest, highest = cols[ix == ix.min()][0], cols[ix == ix.max()][0]
+            lowest, highest = market_times[0], market_times[-1]
 
         if schedule.empty or timestamp < schedule[lowest].iat[0] or timestamp > schedule[highest].iat[-1]:
             raise ValueError("The provided timestamp is not covered by the schedule")
 
-        day = schedule[schedule[lowest].le(timestamp)].iloc[-1].dropna().sort_values()
-        day = day.loc[lowest:highest]
-        day = day.index.to_series(index=day)
+        # This runs once per timestamp, often in a loop. A schedule row only has a handful of times, for which plain
+        # python is over ten times faster than pandas, so only the search for the row is vectorized.
+        row = np.flatnonzero(schedule[lowest].array <= timestamp)[-1]
+        times = [(schedule[name].array[row], name) for name in names]
+        times = sorted([item for item in times if not pd.isna(item[0])], key=lambda item: item[0])
+        day = [name for _, name in times]
+        times = times[day.index(lowest) : day.index(highest) + 1]
 
-        if interrs.any():
-            # Convert to object dtype to allow mixed string/bool values (pandas 3.0 compatibility)
-            day = day.astype(object)
-            starts = day.str.startswith("interruption_start_")
-            ends = day.str.startswith("interruption_end_")
-            day.loc[starts] = False
-            day.loc[ends] = True
-
-        # When post follows market_close, market_close should not be considered a close
-        day.loc[day.eq("market_close") & day.shift(-1).eq("post")] = "market_open"
-        day = day.map(lambda x: self.open_close_map.get(x) if x in self.open_close_map else x)
-
-        below = day.index <= timestamp
-        last_below = day[below]
-        last_event = last_below.iat[-1]
-        last_time = last_below.index[-1]
-        if not last_event and last_time == timestamp:
-            return include_close
+        # The last event at or before the timestamp decides whether the market is open
+        last = max(i for i, (time_, _) in enumerate(times) if time_ <= timestamp)
+        last_time, last_name = times[last]
+        if last_name in interruptions:
+            is_open = not last_name.startswith("interruption_start_")
+        elif last_name == "market_close" and last + 1 < len(times) and times[last + 1][1] == "post":
+            is_open = self.open_close_map.get("market_open", True)  # post follows, so this is not a close
         else:
-            return bool(last_event)
+            is_open = self.open_close_map[last_name]
+
+        if not is_open and last_time == timestamp:
+            return include_close
+        return bool(is_open)
 
     # need this to make is_open_now testable
     @staticmethod
