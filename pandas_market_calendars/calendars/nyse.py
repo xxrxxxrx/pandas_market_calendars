@@ -1362,10 +1362,9 @@ class NYSEExchangeCalendar(MarketCalendar):
 
         if market_time == "market_close" and not self.is_custom(market_time):
             days = days.dt.tz_convert(self.tz)
-            days = days.where(
-                days.dt.day_of_week != 5,
-                days.dt.normalize() + self._tdelta(self._saturday_close),
-            )
+            is_saturday = days.dt.day_of_week == 5
+            if is_saturday.any():
+                days = days.where(~is_saturday, days.dt.normalize() + self._tdelta(self._saturday_close))
             days = days.dt.tz_convert("UTC")
         return days
 

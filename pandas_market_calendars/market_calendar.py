@@ -557,7 +557,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
 
         timedeltas = col.apply(time_to_timedelta)
         result = pd.Series(col.index + timedeltas.values, index=col.index)
-        return result.dt.tz_localize(self.tz).dt.tz_convert("UTC")
+        return u.to_utc(result, self.tz)
 
     @staticmethod
     def _col_name(n: int) -> str:
@@ -665,7 +665,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         else:  # otherwise, assume it is a datetime.time object
             datetimes = days + self._tdelta(market_time, day_offset)
 
-        return datetimes.dt.tz_localize(self.tz).dt.tz_convert("UTC")
+        return u.to_utc(datetimes, self.tz)
 
     def _tryholidays(self, cal: AbstractHolidayCalendar, s: Any, e: Any) -> pd.DatetimeIndex:
         try:

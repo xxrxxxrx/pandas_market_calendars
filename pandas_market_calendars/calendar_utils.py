@@ -5,9 +5,11 @@ Utilities to use with market_calendars
 import itertools
 import warnings
 from collections.abc import Iterable
+from functools import lru_cache
 from math import ceil, floor
-from re import finditer, split
+from re import findall, finditer, split
 from typing import TYPE_CHECKING, Any, Literal, cast
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -218,6 +220,69 @@ SESSIONS = Literal[
     "closed_masked",
 ]
 MKT_TIMES = Literal["pre", "post", "market_open", "market_close", "break_start", "break_end"]
+
+
+# Until 3.0.3, pandas calls the ZoneInfo object several times for every value that it localizes
+PANDAS_CALLS_ZONEINFO = tuple(map(int, findall(r"\d+", pd.__version__)[:3])) < (3, 0, 3)
+
+
+def to_utc(times: pd.Series, tz: Any) -> pd.Series:
+    """
+    Convert local times to UTC, as ``times.dt.tz_localize(tz).dt.tz_convert("UTC")`` does.
+
+    That takes over 3 us per value with a ZoneInfo on pandas before 3.0.3, most of the time of a long schedule. There,
+    longer series get their UTC offsets from a table with the offset of each day. Only the days next to a clock change
+    still go to pandas, which also raises the errors for ambiguous and nonexistent times.
+
+    :param times: TZ-naive local times
+    :param tz: time zone of these times
+    :return: the same times in UTC
+    """
+    is_slow = PANDAS_CALLS_ZONEINFO and isinstance(tz, ZoneInfo) and len(times) > 100 and not times.hasnans
+    if is_slow and _is_dense(times) and times.min().year > 1678 and times.max().year < 2261:
+        # The table starts a day before the first day and ends two days after the last one, for the comparisons below
+        first, last = times.min() - pd.Timedelta(days=1), times.max() + pd.Timedelta(days=2)
+        local = times.to_numpy()
+        table = np.concatenate([_utc_offsets(tz, year) for year in range(first.year, last.year + 1)])
+        table = table.astype(local.dtype.str.replace("M", "m"))  # timedelta64 with the unit of the times
+        position = (local.astype("datetime64[D]") - np.datetime64(f"{first.year}-01-01", "D")).astype(int)
+
+        # A local day lies within the UTC days from the one before to the one after it. Without a clock change in these
+        # three days, their offset applies to the whole local day.
+        offsets = table[position]
+        is_certain = np.all([table[position + step] == offsets for step in (-1, 1, 2)], axis=0)
+
+        utc = local - offsets
+        utc[~is_certain] = times[~is_certain].dt.tz_localize(tz).dt.tz_convert(None).to_numpy()
+        return pd.Series(utc, index=times.index, name=times.name).dt.tz_localize("UTC")
+
+    return times.dt.tz_localize(tz).dt.tz_convert("UTC")
+
+
+def _is_dense(times: pd.Series) -> bool:
+    """
+    Tell if the days are dense enough for a table of UTC offsets.
+
+    The table of one year takes as long as localizing about 70 values. That pays off for the days of a schedule, but not
+    for a list of special days with a few in each year.
+
+    :param times: Local times without missing values
+    :return: True if there are more than 100 times per year
+    """
+    return len(times) > 100 * (times.max().year - times.min().year + 1)
+
+
+@lru_cache(maxsize=1024)
+def _utc_offsets(tz: ZoneInfo, year: int) -> np.ndarray:
+    """
+    List the UTC offset of a time zone at midnight UTC of each day of a year.
+
+    :param tz: time zone
+    :param year: year from 1678 to 2261
+    :return: timedelta64[ns] array with one offset for each day
+    """
+    days = pd.date_range(f"{year}-01-01", f"{year}-12-31", tz="UTC")
+    return (days.tz_convert(tz).tz_localize(None) - days.tz_localize(None)).to_numpy()
 
 
 # region ---- ---- ---- Date Range Warning Types ---- ---- ----
