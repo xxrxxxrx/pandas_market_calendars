@@ -850,41 +850,39 @@ def _calc_time_series(
 
     # endregion
 
-    starts = session_times.start.repeat(num_bars)
+    # Decades of minute bars are millions of timestamps, so from here on work on plain UTC datetime64 arrays
+    starts, ends = (
+        times.to_numpy(f"datetime64[{times.dt.unit}]") for times in (session_times.start, session_times.end)
+    )
+    counts = num_bars.astype(int).to_numpy()
+    if force_close:
+        # Give every session a bar on or after its end, which is moved back onto the end below
+        counts = np.maximum(counts + (closed == "left"), 1)
 
-    # Optimized: Replace groupby().cumcount() with vectorized range generation
-    # This is significantly faster than pandas groupby operations
-    num_bars_arr = num_bars.astype(int).values
-    cumcount = np.concatenate([np.arange(n) for n in num_bars_arr])
-
-    if closed == "right":
-        # Right side of addition is cumulative time since session start in multiples of timestep
-        time_series = starts + (cumcount + 1) * timestep
-    else:
-        time_series = starts + cumcount * timestep
+    # Number the bars of each session from 0, or from 1 when the right side labels the bar
+    bar_numbers = np.arange(counts.sum())
+    bar_numbers -= np.repeat(counts.cumsum() - counts - (closed == "right"), counts)
+    times = bar_numbers * timestep.to_timedelta64()
+    del bar_numbers
+    times = times + np.repeat(starts, counts)
 
     if force_close is not None:
-        # Trim off all timestamps that stretched beyond their intended session
-        time_series = time_series[time_series.le(session_times.end.repeat(num_bars))]
+        # Move or trim off all timestamps that stretched beyond their intended session
+        session_ends = np.repeat(ends, counts)
+        times = np.minimum(times, session_ends) if force_close else times[times <= session_ends]
 
-        if force_close:
-            time_series = pd.concat([time_series, session_times.end])
+    if (times[1:] >= times[:-1]).all():
+        # In order, so duplicates are adjacent. Comparing neighbours is much faster than hashing every timestamp
+        times = times[np.append(True, times[1:] != times[:-1])[: len(times)]]
+    else:  # overlapping sessions
+        times = np.unique(times) if force_close else pd.unique(times)
 
-    # Optimized: use sort_values first only if force_close appended values, otherwise data is already sorted
-    if force_close:
-        time_series = time_series.sort_values().drop_duplicates()
-    else:
-        time_series = time_series.drop_duplicates()
-
-    if periods is not None and len(time_series) > 0:
+    if periods is not None:
         # Although likely redundant, Fine Trim to desired period count.
-        if end is not None:
-            s_len = len(time_series)
-            time_series = time_series[max(s_len - periods, 0) : s_len]
-        else:
-            time_series = time_series[0:periods]
+        times = times[max(len(times) - periods, 0) :] if end is not None else times[:periods]
 
-    return time_series
+    time_series, tz = pd.Series(times), session_times.start.dt.tz
+    return time_series if tz is None else time_series.dt.tz_localize("UTC").dt.tz_convert(tz)
 
 
 # endregion

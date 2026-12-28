@@ -1,4 +1,6 @@
 import datetime
+import warnings
+from math import ceil
 
 import pandas as pd
 import pytest
@@ -20,6 +22,53 @@ from tests.test_market_calendar import FakeBreakCalendar, FakeCalendar, FakeETHC
 
 
 # region ---- ---- ---- Date Range LTF ---- ---- ----
+
+
+def bars_one_by_one(schedule, frequency, closed, force_close):
+    bars = []
+    for start, end in zip(schedule["market_open"], schedule["market_close"], strict=True):
+        count = ceil((end - start) / frequency)
+        first = 1 if closed == "right" else 0
+        last = count - 1 if closed == "left" else count
+        session = [start + i * frequency for i in range(first, last + 1)]
+        if force_close is not None:
+            session = [bar for bar in session if bar <= end]
+        bars += session + [end] * bool(force_close)
+    # sorted only when the session ends are added, and always without duplicates
+    return pd.DatetimeIndex(dict.fromkeys(sorted(bars) if force_close else bars))
+
+
+@pytest.mark.parametrize("force_close", [True, False, None])
+@pytest.mark.parametrize("closed", ["left", "right", "both", None])
+def test_date_range_matches_bars_built_one_by_one(closed, force_close):
+    # with an early close at 13:00 on 2024-11-29
+    schedule = mcal.get_calendar("NYSE").schedule("2024-11-25", "2024-12-03", tz="America/New_York")
+
+    # a divisor of the sessions, a remainder in every session, and a remainder only on the early close
+    for frequency in ["5min", "7min", "65min"]:
+        expected = bars_one_by_one(schedule, pd.Timedelta(frequency), closed, force_close)
+        actual = mcal.date_range(schedule, frequency, closed=closed, force_close=force_close)
+        assert_index_equal(actual, expected.as_unit(actual.unit))
+
+
+@pytest.mark.parametrize("force_close", [True, False, None])
+@pytest.mark.parametrize("closed", ["left", "right", "both"])
+def test_date_range_overlapping_and_adjacent_sessions(closed, force_close):
+    # the second session opens before the first one ends, and the third one when the second one ends
+    schedule = pd.DataFrame(
+        {
+            "market_open": pd.to_datetime(["2024-01-02 20:00", "2024-01-03 10:00", "2024-01-03 16:00"], utc=True),
+            "market_close": pd.to_datetime(["2024-01-03 11:00", "2024-01-03 16:00", "2024-01-03 20:00"], utc=True),
+        },
+        index=pd.DatetimeIndex(["2024-01-02", "2024-01-03", "2024-01-04"]),
+    )
+
+    for frequency in ["30min", "45min", "4h"]:
+        expected = bars_one_by_one(schedule, pd.Timedelta(frequency), closed, force_close)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", OverlappingSessionWarning)
+            actual = mcal.date_range(schedule, frequency, closed=closed, force_close=force_close)
+        assert_index_equal(actual, expected.as_unit(actual.unit))
 
 
 @pytest.mark.parametrize("session", ["RTH", "closed", "closed_masked"])
