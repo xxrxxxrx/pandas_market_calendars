@@ -19,6 +19,8 @@ jobs:
 
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # One worker per core. loadfile keeps each test file on one worker, so its calendars are built once.
+      PYTEST_ADDOPTS: -n auto --dist loadfile
 
     steps:
       - uses: actions/checkout@v4
@@ -30,13 +32,12 @@ jobs:
       - name: install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest coveralls
+          pip install pytest pytest-cov pytest-xdist
           pip install .
 
       - name: run tests
         run: |
-          coverage run --source=pandas_market_calendars -m pytest tests -r w
-          coverage lcov -o coverage.lcov
+          python -m pytest tests -r w --cov=pandas_market_calendars --cov-report=lcov:coverage.lcov
 
       - name: coveralls parallel
         uses: coverallsapp/github-action@v2
