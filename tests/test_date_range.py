@@ -2131,6 +2131,54 @@ def test_daily_stride_uses_effective_business_calendar():
     assert_index_equal(date_range_htf(calendar, "2D", "2026-11-02", "2026-11-16"), expected)
 
 
+def test_daily_stride_matches_stepping_one_day_at_a_time():
+    calendar = mcal.get_calendar("NYSE").holidays()
+    # both bounds are closed: a Saturday and New Year's Day
+    start, end = pd.Timestamp("2018-12-01"), pd.Timestamp("2027-01-01")
+    first, last = pd.Timestamp("2018-12-03"), pd.Timestamp("2026-12-31")
+
+    # periods from the start and from the end
+    expected = pd.DatetimeIndex([first + 3 * i * calendar for i in range(200)]).as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, "3D", start, periods=200), expected)
+
+    expected = pd.DatetimeIndex([last - 3 * i * calendar for i in reversed(range(200))]).as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, "3D", end=end, periods=200), expected)
+
+    # start to end
+    expected = pd.date_range(first, last, freq=calendar)[::3].as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, "3D", start, end), pd.DatetimeIndex(expected, freq=None))
+
+    # no periods
+    empty = pd.DatetimeIndex([]).as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, "3D", start, periods=0), empty)
+    assert_index_equal(date_range_htf(calendar, "3D", end=end, periods=0), empty)
+
+
+@pytest.mark.parametrize("frequency, period", [("1W", "W-SAT"), ("1M", "M"), ("1Q", "Q"), ("1Y", "Y")])
+def test_date_range_htf_matches_first_and_last_open_day_of_each_period(frequency, period):
+    calendar = mcal.get_calendar("NYSE").holidays()
+    # six whole years that are also whole weeks, from a Sunday to a Saturday
+    start, end = "2017-01-01", "2022-12-31"
+    open_days = pd.date_range(start, end, freq=calendar)
+    by_period = open_days.to_series().groupby(open_days.to_period(period))
+
+    expected = pd.DatetimeIndex(by_period.min().to_list()).as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, frequency, start, end, closed="left"), expected)
+
+    expected = pd.DatetimeIndex(by_period.max().to_list()).as_unit("ns")
+    assert_index_equal(date_range_htf(calendar, frequency, start, end, closed="right"), expected)
+
+
+@pytest.mark.parametrize("frequency", ["2D", "1W", "1M", "1Q", "1Y"])
+@pytest.mark.parametrize("bounds", [{"start": "2024-01-06"}, {"end": "2024-03-03"}])
+def test_date_range_htf_accepts_a_plain_business_day(frequency, bounds):
+    expected = date_range_htf(pd.offsets.CustomBusinessDay(), frequency, periods=30, **bounds)
+
+    actual = date_range_htf(pd.offsets.BusinessDay(), frequency, periods=30, **bounds)
+
+    assert_index_equal(actual, expected)
+
+
 def test_date_range_htf_weekly_right_includes_final_week():
     calendar = pd.offsets.CustomBusinessDay()
 
