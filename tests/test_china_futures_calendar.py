@@ -266,3 +266,11 @@ def test_before_night_trading_started():
 def test_schedule_tz_argument():
     sched = SHFEBaseMetalsCalendar().schedule("2026-10-27", "2026-10-27", tz="Asia/Shanghai")
     assert sched.iloc[0]["market_open"] == datetime.datetime(2026, 10, 26, 21, tzinfo=SH)
+
+
+def test_special_opens_list_every_monday_until_2100():
+    (_, day_only), (_, mondays) = SHFEPreciousMetalsCalendar().special_opens_adhoc
+
+    days = pd.date_range("2013-07-05", "2100-12-31")
+    expected = days[days.day_of_week == 0].difference(day_only)
+    pd.testing.assert_index_equal(mondays, expected)

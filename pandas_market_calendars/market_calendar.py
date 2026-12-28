@@ -698,12 +698,18 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
             else:
                 indexes.append(self.days_at_time(self._tryholidays(calendar, start, end), time_))
 
-        indexes += [self.days_at_time(dates, time_) for time_, dates in ad_hoc_dates]
+        last = end.replace(hour=23, minute=59, second=59)
+        for time_, days in ad_hoc_dates:
+            if len(days) > 100:
+                # Some calendars list all days until 2100. Cut them to the range before converting their times.
+                days = pd.DatetimeIndex(days).tz_localize(None)
+                days = days[(days >= start) & (days <= last)]
+            indexes.append(self.days_at_time(days, time_))
 
         if indexes:
             # Optimized: drop_duplicates first (reduces data), then sort
             dates = pd.concat(indexes, ignore_index=False).drop_duplicates().sort_index()
-            return dates.loc[start : end.replace(hour=23, minute=59, second=59)]
+            return dates.loc[start:last]
 
         return pd.Series([], dtype="datetime64[ns, UTC]", index=pd.DatetimeIndex([]))
 
