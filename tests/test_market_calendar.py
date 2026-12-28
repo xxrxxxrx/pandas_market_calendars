@@ -1086,6 +1086,26 @@ def test_special_opens():
     assert_series_equal(results, goal)
 
 
+@pytest.mark.parametrize("tz", [None, "UTC"])
+def test_special_dates_cut_long_adhoc_lists_before_converting(tz):
+    class _TstLongList(FakeCalendar):
+        aliases = ["_TstLongList"]
+        tz = property(lambda self: ZoneInfo("America/New_York"))
+
+        @property
+        def special_opens_adhoc(self):
+            # On 2024-03-10, there is no 2:30 in New York
+            return [(time(2, 30), pd.date_range("2024-01-01", "2024-12-31", tz=tz))]
+
+    calendar = _TstLongList()
+
+    actual = calendar.special_dates("market_open", "2024-03-11", "2024-03-12", filter_holidays=False)
+
+    expected = pd.to_datetime(["2024-03-11 06:30", "2024-03-12 06:30"], utc=True)
+    assert actual.to_list() == expected.to_list()
+    assert actual.index.to_list() == [pd.Timestamp("2024-03-11"), pd.Timestamp("2024-03-12")]
+
+
 def test_special_opens_adhoc():
     cal = FakeCalendar()
 

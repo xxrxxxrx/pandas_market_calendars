@@ -29,7 +29,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from pandas.tseries.offsets import BDay, CustomBusinessDay
+from pandas.tseries.offsets import BDay, Week
 
 from pandas_market_calendars.calendars.sse import SSEExchangeCalendar
 from pandas_market_calendars.holidays.cn import all_holidays
@@ -149,7 +149,7 @@ class ChinaFuturesNightSessionCalendar(ChinaFuturesBaseCalendar, ABC):
         )
         day_only = after_holiday.union(suspended)
         day_only = day_only[day_only >= start]
-        mondays = pd.date_range(start, end, freq=CustomBusinessDay(weekmask="Mon"))
+        mondays = pd.date_range(Week(weekday=0).rollforward(start), end, freq="7D")
         mondays = mondays[~mondays.isin(day_only)]
         return day_only, mondays
 
