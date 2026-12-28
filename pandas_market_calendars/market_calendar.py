@@ -19,11 +19,13 @@ from abc import ABCMeta, abstractmethod
 from datetime import time
 from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 from pandas.tseries.holiday import AbstractHolidayCalendar
 from pandas.tseries.offsets import CustomBusinessDay
 
 from . import calendar_utils as u
+from . import holiday_rules
 from .class_registry import ProtectedDict, RegisteryMeta
 from .sources import Source, get_sources
 
@@ -43,7 +45,7 @@ WEEKMASK_ABBR = {
 
 class HolidayCalendar(AbstractHolidayCalendar):
     """
-    Holiday calendar with instance-local default bounds.
+    Holiday calendar with instance-local default bounds, and much faster evaluation of its rules.
 
     pandas' ``AbstractHolidayCalendar.holidays()`` reads the pandas base class
     defaults when callers omit start/end. This class lets market calendars
@@ -54,12 +56,32 @@ class HolidayCalendar(AbstractHolidayCalendar):
         super().__init__(*args, **kwargs)
         self.start_date = pd.Timestamp(start_date) if start_date is not None else AbstractHolidayCalendar.start_date
         self.end_date = pd.Timestamp(end_date) if end_date is not None else AbstractHolidayCalendar.end_date
+        self._evaluated: tuple[pd.Timestamp, pd.Timestamp, pd.DatetimeIndex | None] | None = None
+
+    @classmethod
+    def from_calendar(cls, calendar: Any) -> Any:
+        """
+        Get a holiday calendar whose rules are evaluated directly.
+
+        :param calendar: holiday calendar or None
+        :return: HolidayCalendar with the same rules. The argument itself if its holidays are not the ones of pandas'
+            ``AbstractHolidayCalendar.holidays``, because it overrides that method or is not a holiday calendar
+        """
+        if getattr(type(calendar), "holidays", None) is AbstractHolidayCalendar.holidays:
+            return cls(rules=calendar.rules)
+        return calendar
 
     def holidays(self, start: Any = None, end: Any = None, return_name: bool = False) -> Any:
-        if start is None:
-            start = self.start_date
-        if end is None:
-            end = self.end_date
+        start = pd.Timestamp(self.start_date if start is None else start)
+        end = pd.Timestamp(self.end_date if end is None else end)
+        if self.rules and not return_name and start.tz is None and end.tz is None:
+            # Like pandas, keep the holidays for other calls within the same bounds
+            if self._evaluated is None or start < self._evaluated[0] or end > self._evaluated[1]:
+                self._evaluated = (start, end, holiday_rules.evaluate(self.rules, start, end))
+            days = self._evaluated[2]
+            if days is not None:
+                return days[(days >= start) & (days <= end)]
+
         return super().holidays(start=start, end=end, return_name=return_name)
 
 
@@ -581,6 +603,23 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
 
         return intr.apply(self._convert).sort_index()
 
+    def _business_day(self, weekmask: str) -> CustomBusinessDay:
+        """
+        Build the CustomBusinessDay with the holidays of this calendar.
+
+        :param weekmask: weekmask of the trading days
+        :return: CustomBusinessDay object of holidays
+        """
+        calendar = HolidayCalendar.from_calendar(self.regular_holidays)
+        if not isinstance(calendar, HolidayCalendar):
+            return CustomBusinessDay(holidays=self.adhoc_holidays, calendar=calendar, weekmask=weekmask)
+
+        # pandas converts and sorts the holidays one by one, unless it gets them as a numpy busdaycalendar
+        regular = calendar.holidays().to_numpy(holiday_rules.DAY)
+        holidays = np.sort(np.concatenate([holiday_rules.to_days(self.adhoc_holidays), regular]))
+        busdays = np.busdaycalendar(weekmask=weekmask, holidays=holidays)
+        return CustomBusinessDay(holidays=tuple(holidays), calendar=busdays, weekmask=weekmask)
+
     def holidays(self) -> pd.tseries.offsets.CustomBusinessDay:
         """
         Returns the complete CustomBusinessDay object of holidays that can be used in any Pandas function that take
@@ -591,11 +630,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
         try:
             return self._holidays
         except AttributeError:
-            self._holidays = CustomBusinessDay(
-                holidays=self.adhoc_holidays,
-                calendar=self.regular_holidays,
-                weekmask=self.weekmask,
-            )
+            self._holidays = self._business_day(self.weekmask)
         return self._holidays
 
     def valid_days(self, start_date: Any, end_date: Any, tz: Any = "UTC") -> pd.DatetimeIndex:

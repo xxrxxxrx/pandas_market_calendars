@@ -851,11 +851,7 @@ class NYSEExchangeCalendar(MarketCalendar):
         if hasattr(self, "_holidays_hist"):
             return self._holidays_hist
 
-        self._holidays_hist = CustomBusinessDay(
-            holidays=self.adhoc_holidays,
-            calendar=self.regular_holidays,
-            weekmask=self.weekmask_pre_1952,
-        )
+        self._holidays_hist = self._business_day(self.weekmask_pre_1952)
         return self._holidays_hist
 
     @property
