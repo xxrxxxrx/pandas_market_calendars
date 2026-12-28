@@ -347,11 +347,7 @@ class XTAEExchangeCalendar(TradingCalendar):
 
     def _get_holidays_for_weekmask(self, weekmask: str) -> CustomBusinessDay:
         """Create a CustomBusinessDay with the specified weekmask."""
-        return CustomBusinessDay(
-            holidays=self.adhoc_holidays,
-            calendar=self.regular_holidays,
-            weekmask=weekmask,
-        )
+        return self._business_day(weekmask)
 
     def _special_dates(self, calendars: Any, ad_hoc_dates: Any, start: Any, end: Any) -> pd.Series:
         """
