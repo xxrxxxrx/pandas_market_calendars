@@ -1338,23 +1338,11 @@ class NYSEExchangeCalendar(MarketCalendar):
 
         # Full Date Range is pre 1952. Augment the Super call
         if end_date <= saturday_end:
-            return pd.date_range(
-                start_date,
-                end_date,
-                freq=self.holidays_pre_1952(),
-                normalize=True,
-                tz=tz,
-            )
+            return u.business_days(start_date, end_date, self.holidays_pre_1952(), tz)
 
         # Range is split across 1952. Concatenate Two different Date_Range calls
-        days_pre = pd.date_range(
-            start_date,
-            saturday_end,
-            freq=self.holidays_pre_1952(),
-            normalize=True,
-            tz=tz,
-        )
-        days_post = pd.date_range(saturday_end, end_date, freq=self.holidays(), normalize=True, tz=tz)
+        days_pre = u.business_days(start_date, saturday_end, self.holidays_pre_1952(), tz)
+        days_post = u.business_days(saturday_end, end_date, self.holidays(), tz)
         return days_pre.union(days_post)
 
     def days_at_time(self, days: Any, market_time: Any, day_offset: int = 0) -> pd.Series:

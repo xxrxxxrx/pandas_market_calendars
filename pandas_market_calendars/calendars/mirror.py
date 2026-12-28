@@ -12,6 +12,7 @@ import pandas as pd
 from pandas.tseries.holiday import Holiday, next_monday
 from pandas.tseries.offsets import CustomBusinessDay
 
+from pandas_market_calendars import calendar_utils as u
 from pandas_market_calendars.holidays.cn import all_holidays as cn_holidays
 from pandas_market_calendars.market_calendar import HolidayCalendar, MarketCalendar
 
@@ -381,35 +382,21 @@ class XTAEExchangeCalendar(TradingCalendar):
 
         # If entirely before transition, use old weekmask
         if end_date < XTAE_TRANSITION_DATE:
-            holidays = self._get_holidays_for_weekmask(XTAE_WEEKMASK_OLD)
-            return pd.date_range(start_date, end_date, freq=holidays, normalize=True, tz=tz)
+            return u.business_days(start_date, end_date, self._get_holidays_for_weekmask(XTAE_WEEKMASK_OLD), tz)
 
         # If entirely after transition, use new weekmask
         if start_date >= XTAE_TRANSITION_DATE:
-            holidays = self._get_holidays_for_weekmask(XTAE_WEEKMASK_NEW)
-            return pd.date_range(start_date, end_date, freq=holidays, normalize=True, tz=tz)
+            return u.business_days(start_date, end_date, self._get_holidays_for_weekmask(XTAE_WEEKMASK_NEW), tz)
 
         # Spans the transition - need to combine both
         holidays_old = self._get_holidays_for_weekmask(XTAE_WEEKMASK_OLD)
         holidays_new = self._get_holidays_for_weekmask(XTAE_WEEKMASK_NEW)
 
         # Get days before transition (up to and including last day before transition)
-        days_before = pd.date_range(
-            start_date,
-            XTAE_TRANSITION_DATE - pd.Timedelta(days=1),
-            freq=holidays_old,
-            normalize=True,
-            tz=tz,
-        )
+        days_before = u.business_days(start_date, XTAE_TRANSITION_DATE - pd.Timedelta(days=1), holidays_old, tz)
 
         # Get days from transition onwards
-        days_after = pd.date_range(
-            XTAE_TRANSITION_DATE,
-            end_date,
-            freq=holidays_new,
-            normalize=True,
-            tz=tz,
-        )
+        days_after = u.business_days(XTAE_TRANSITION_DATE, end_date, holidays_new, tz)
 
         # Combine and return
         return days_before.union(days_after)

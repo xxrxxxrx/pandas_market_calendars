@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from pandas import DatetimeIndex, Timedelta, Timestamp, date_range
 from pandas.tseries.offsets import CustomBusinessDay
 
+from pandas_market_calendars import calendar_utils as u
 from pandas_market_calendars.calendar_utils import Day_Anchor, Month_Anchor
 from pandas_market_calendars.market_calendar import FRIDAY, MarketCalendar
 
@@ -577,23 +578,11 @@ class TASEExchangeCalendar(MarketCalendar):
 
         # Entirely within the Sunday-Thursday trading week. Augment the super call.
         if end_date <= sunday_end:
-            return date_range(
-                start_date,
-                end_date,
-                freq=self.holidays_pre_2026(),
-                normalize=True,
-                tz=tz,
-            )
+            return u.business_days(start_date, end_date, self.holidays_pre_2026(), tz)
 
         # Range is split across the crossover. Concatenate two date_range calls.
-        days_pre = date_range(
-            start_date,
-            sunday_end,
-            freq=self.holidays_pre_2026(),
-            normalize=True,
-            tz=tz,
-        )
-        days_post = date_range(sunday_end, end_date, freq=self.holidays(), normalize=True, tz=tz)
+        days_pre = u.business_days(start_date, sunday_end, self.holidays_pre_2026(), tz)
+        days_post = u.business_days(sunday_end, end_date, self.holidays(), tz)
         return days_pre.union(days_post)
 
     def date_range_htf(
