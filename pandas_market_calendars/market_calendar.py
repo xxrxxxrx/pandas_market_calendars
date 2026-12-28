@@ -713,7 +713,7 @@ class MarketCalendar(metaclass=MarketCalendarMeta):
             else:
                 # Either None (mixed rules) or empty list (no rules, e.g. custom holidays method)
                 # Fall back to the calendar's holidays() method
-                return cal.holidays(s, e)
+                return HolidayCalendar.from_calendar(cal).holidays(s, e)
         except ValueError:
             return pd.DatetimeIndex([])
 
